@@ -3,7 +3,6 @@
 const grid = document.getElementById('grid');
 const empty = document.getElementById('empty');
 const q = document.getElementById('q');
-const csvfile = document.getElementById('csvfile');
 const sortBy = document.getElementById('sortBy');
 const sortDirBtn = document.getElementById('sortDir');
 const tip = document.getElementById('tip');
@@ -11,15 +10,16 @@ const tip = document.getElementById('tip');
 let rows = [];
 let sortAsc = true;
 
-function getMyRating(title){
-  return Number(localStorage.getItem('jackime_rating_'+title)) || 0;
-}
-function setMyRating(title,val){
-  localStorage.setItem('jackime_rating_'+title, String(val));
-}
-
+// ------------- CSV helpers -------------
 function headerIndex(headers, name){
   return headers.findIndex(h => h && h.toString().trim().toLowerCase() === name);
+}
+function findAny(headers, names){
+  for(const n of names){
+    const i = headerIndex(headers, n.toLowerCase());
+    if(i >= 0) return i;
+  }
+  return -1;
 }
 
 function normalizeRow(arr, map){
@@ -33,42 +33,65 @@ function normalizeRow(arr, map){
     apiRating: Number(get('rating')) || 0,
     desc: get('description'),
     image: get('image'),
-    link: get('link')
+    link: get('link'),
+    finished: get('finished'),
+    myRating: get('myrating'), // keep as text to allow blanks/decimals
+    notes: get('notes')
   };
 }
 
 function buildFromParsed(data){
   if(!data || !data.length){ alert('Empty CSV'); return; }
   const headers = data[0].map(v => (v||'').toString().trim().toLowerCase());
+
   const map = {
-    name: headerIndex(headers,'name'),
-    episodes: headerIndex(headers,'episodes'),
-    rating: headerIndex(headers,'rating'),
-    description: headerIndex(headers,'description'),
-    image: headerIndex(headers,'image'),
-    link: headerIndex(headers,'link')
+    name: findAny(headers, ['name']),
+    episodes: findAny(headers, ['episodes','tot episodes','total episodes']),
+    rating: findAny(headers, ['rating','api rating']),
+    description: findAny(headers, ['description','synopsis']),
+    image: findAny(headers, ['image','imageurl','image url']),
+    link: findAny(headers, ['link','siteurl','url']),
+    finished: findAny(headers, ['finished?','finished','status']),
+    myrating: findAny(headers, ['my rating','myrating','score']),
+    notes: findAny(headers, ['notes','jack’s views','jacks views','my notes'])
   };
-  const missing = Object.entries(map).filter(([k,v])=>v<0);
+
+  const missing = ['name','episodes','rating','description','image','link']
+    .filter(k => map[k] < 0);
   if(missing.length){
-    alert('Missing required header(s): '+ missing.map(([k])=>k).join(', '));
+    alert('Missing required header(s): '+ missing.join(', '));
     return;
   }
+
   rows = data.slice(1).map(r => normalizeRow(r, map)).filter(r=>r.name);
   tip.style.display = 'none';
   render();
 }
 
+// ------------- Sorting UI -------------
+function setSortDirLabel(){
+  if (sortBy.value === 'name') {
+    sortDirBtn.textContent = sortAsc ? 'A → Z' : 'Z → A';
+  } else {
+    sortDirBtn.textContent = sortAsc ? 'Low → High' : 'High → Low';
+  }
+}
+
 function render(list = rows){
   const key = sortBy.value;
+  const getVal = (r) => {
+    if (key === 'name') return r.name.toLowerCase();
+    if (key === 'episodes') return r.episodes;
+    if (key === 'apiRating') return r.apiRating;
+    if (key === 'myRating') {
+      const n = parseFloat((r.myRating || '').replace(',', '.'));
+      return isNaN(n) ? -Infinity : n;
+    }
+    return 0;
+  };
+
   const sorted = [...list].sort((a,b)=>{
-    const va = key==='name' ? a.name.toLowerCase() :
-      (key==='episodes'?a.episodes :
-      key==='apiRating'?a.apiRating :
-      getMyRating(a.name));
-    const vb = key==='name' ? b.name.toLowerCase() :
-      (key==='episodes'?b.episodes :
-      key==='apiRating'?b.apiRating :
-      getMyRating(b.name));
+    const va = getVal(a), vb = getVal(b);
     if(va < vb) return sortAsc ? -1 : 1;
     if(va > vb) return sortAsc ? 1 : -1;
     return 0;
@@ -88,10 +111,20 @@ function render(list = rows){
     img.loading='lazy'; img.alt = r.name; img.src = r.image || '';
     t.appendChild(img);
 
+    // Episodes pill (left)
     const pill = document.createElement('span');
     pill.className='pill';
     pill.textContent = (r.episodes||'-') + ' eps';
     t.appendChild(pill);
+
+    // Finished/progress pill (right)
+    const fv = (r.finished || '').trim();
+    if (fv) {
+      const p2 = document.createElement('span');
+      p2.className = 'pill right';
+      p2.textContent = (/^yes$/i.test(fv)) ? 'watched' : fv;
+      t.appendChild(p2);
+    }
 
     const c = document.createElement('div');
     c.className='content';
@@ -107,21 +140,12 @@ function render(list = rows){
     const link = document.createElement('a');
     link.className='link'; link.href = r.link || '#'; link.target='_blank'; link.textContent='MAL';
 
-    const rate = document.createElement('div');
-    rate.className='rate';
-    const label = document.createElement('span');
-    label.className='muted'; label.textContent='My rating';
-    const input = document.createElement('input');
-    input.className='num'; input.type='number';
-    input.min='0'; input.max='10'; input.step='0.1';
-    input.value = getMyRating(r.name) || '';
-    input.addEventListener('change', e=>{
-      setMyRating(r.name, Number(e.target.value)||0);
-      render(filterRows(q.value));
-    });
+    const myrate = document.createElement('div');
+    myrate.className='myrate';
+    myrate.textContent = 'My rating: ' + ((r.myRating || '').trim() || '—');
 
-    rate.appendChild(label); rate.appendChild(input);
-    actions.appendChild(link); actions.appendChild(rate);
+    actions.appendChild(link);
+    actions.appendChild(myrate);
 
     c.appendChild(title); c.appendChild(meta); c.appendChild(desc); c.appendChild(actions);
     card.appendChild(t); card.appendChild(c);
@@ -133,7 +157,7 @@ function render(list = rows){
 function filterRows(term){
   term = (term||'').toString().toLowerCase().trim();
   if(!term) return rows;
-  return rows.filter(r => (r.name + ' ' + r.desc).toLowerCase().includes(term));
+  return rows.filter(r => (r.name + ' ' + r.desc + ' ' + (r.notes||'')).toLowerCase().includes(term));
 }
 
 function openDetail(r){
@@ -144,62 +168,30 @@ function openDetail(r){
   document.getElementById('dscore').textContent = 'API Rating: ' + (r.apiRating || '—');
   document.getElementById('dlink').href = r.link || '#';
   document.getElementById('ddesc').textContent = r.desc || '';
-  const dinput = document.getElementById('dinput');
-  dinput.value = getMyRating(r.name) || '';
-  dinput.onchange = () => { setMyRating(r.name, Number(dinput.value)||0); render(filterRows(q.value)); };
+
+  // Finished/progress chip
+  const fchip = document.getElementById('dfinished');
+  const fv = (r.finished || '').trim();
+  let ftext = '';
+  if (fv) ftext = /^yes$/i.test(fv) ? 'watched: yes' : 'watched: ' + fv;
+  if (ftext) { fchip.textContent = ftext; fchip.style.display = 'inline-flex'; }
+  else { fchip.style.display = 'none'; }
+
+  // My rating + Jack's views
+  document.getElementById('dmyrating').textContent = ((r.myRating || '').trim() || '—');
+  document.getElementById('jviews').textContent = (r.notes && r.notes.trim() ? r.notes : '—');
+
   dlg.showModal();
 }
 
-// Filters & sorting
+// Search & sorting
 q.addEventListener('input', ()=>render(filterRows(q.value)));
-sortBy.addEventListener('change', ()=>render(filterRows(q.value)));
+sortBy.addEventListener('change', ()=>{ setSortDirLabel(); render(filterRows(q.value)); });
 sortDirBtn.addEventListener('click', ()=>{
   sortAsc = !sortAsc;
   sortDirBtn.setAttribute('aria-pressed', String(!sortAsc));
+  setSortDirLabel();
   render(filterRows(q.value));
-});
-
-// File input
-csvfile.addEventListener('change', e=>{
-  if(e.target.files && e.target.files[0]) parseCSVFile(e.target.files[0]);
-});
-function parseCSVFile(file){
-  Papa.parse(file,{
-    complete:(res)=>buildFromParsed(res.data),
-    error:(err)=>alert('CSV parse error: '+err),
-    skipEmptyLines:'greedy'
-  });
-}
-
-// Ratings export/clear
-document.getElementById('exportBtn').addEventListener('click', ()=>{
-  const out = {};
-  rows.forEach(r=>{
-    const v=getMyRating(r.name);
-    if(v) out[r.name]=v;
-  });
-  const blob = new Blob([JSON.stringify(out,null,2)],{type:'application/json'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'jackime-ratings.json';
-  a.click();
-});
-
-document.getElementById('clearBtn').addEventListener('click', ()=>{
-  if(confirm('Clear all saved ratings in this browser?')){
-    rows.forEach(r=>localStorage.removeItem('jackime_rating_'+r.name));
-    render(filterRows(q.value));
-  }
-});
-
-// Demo loader
-document.getElementById('demoBtn').addEventListener('click', ()=>{
-  const csv = `name,episodes,Rating,Description,image,link
-Blue Lock,24,7.86,Yoichi Isagi joins a ruthless striker training program.,https://cdn.myanimelist.net/images/anime/1909/120739.jpg,https://myanimelist.net/anime/49596
-Chainsaw Man,12,8.44,Denji merges with his pet devil Pochita.,https://cdn.myanimelist.net/images/anime/1806/126216.jpg,https://myanimelist.net/anime/44511
-Death Note,37,8.62,A student discovers a deadly notebook.,https://cdn.myanimelist.net/images/anime/9/9453.jpg,https://myanimelist.net/anime/1535`;
-  const parsed = Papa.parse(csv,{skipEmptyLines:true});
-  buildFromParsed(parsed.data);
 });
 
 // Auto-load anime.csv if present
@@ -212,6 +204,8 @@ Death Note,37,8.62,A student discovers a deadly notebook.,https://cdn.myanimelis
       buildFromParsed(parsed.data);
     }
   }catch(e){
-    console.log('No anime.csv found (that’s fine)');
+    console.log('No anime.csv found (that’s fine)', e);
+  } finally {
+    setSortDirLabel();
   }
 })();
